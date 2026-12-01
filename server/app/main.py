@@ -26,7 +26,18 @@ app.add_middleware(
 app.include_router(api_router)
 
 
-# ── Health ────────────────────────────────────────────────────────────────────
+# ── Health & Root ─────────────────────────────────────────────────────────────
+@app.get("/", tags=["root"])
+async def root() -> dict:
+    return {
+        "title": "Pico Bot API",
+        "status": "running",
+        "version": "0.1.0",
+        "env": settings.app_env,
+        "health": "/health",
+    }
+
+
 @app.get("/health", tags=["health"])
 async def health_check() -> dict:
     return {"status": "ok", "env": settings.app_env}
