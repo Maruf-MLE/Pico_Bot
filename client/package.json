@@ -25,5 +25,8 @@
     "tailwindcss": "^3.4.1",
     "postcss": "^8",
     "autoprefixer": "^10.0.1"
+  },
+  "overrides": {
+    "source-map-js": "1.2.4"
   }
 }
