@@ -1,0 +1,85 @@
+"""
+Reason node — invokes the Gemini LLM with the current conversation history,
+RAG context, and bound tools.  Handles both direct answers and tool calls.
+"""
+
+from __future__ import annotations
+
+import ast
+import logging
+from typing import Any
+
+from langchain_core.messages import AIMessage
+
+from app.agent.state import AgentState
+from app.agent.llm import get_llm
+from app.agent.tools import bind_tools
+from app.agent.prompts import build_prompt
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_text(content: Any) -> str:
+    """Extract clean string text from AIMessage.content."""
+    if isinstance(content, str):
+        if content.startswith("[{") and content.endswith("}]"):
+            try:
+                parsed = ast.literal_eval(content)
+                if isinstance(parsed, list):
+                    return _extract_text(parsed)
+            except Exception:
+                pass
+        return content
+
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if "text" in item and isinstance(item["text"], str):
+                    parts.append(item["text"])
+        return "".join(parts).strip()
+
+    return str(content)
+
+
+async def reason_node(state: AgentState) -> dict:
+    """
+    LangGraph node: LLM reasoning.
+
+    Constructs the prompt (system + RAG context + history), calls Gemini,
+    and returns either a final answer or tool call requests.
+    """
+    llm = get_llm()
+    llm_with_tools = bind_tools(llm)
+    prompt = build_prompt()
+
+    # Build the runnable chain: prompt | llm_with_tools
+    chain = prompt | llm_with_tools
+
+    # Format RAG context into the system template variable
+    rag_context = state.get("rag_context", "")
+
+    response: AIMessage = await chain.ainvoke(
+        {
+            "rag_context": rag_context,
+            "messages": state["messages"],
+        }
+    )
+
+    logger.debug(
+        "reason_node: tool_calls=%d, content_len=%d",
+        len(response.tool_calls) if response.tool_calls else 0,
+        len(str(response.content)),
+    )
+
+    updates: dict = {"messages": [response]}
+
+    # If the model returned a direct text answer (no tool calls), capture it
+    if not response.tool_calls:
+        clean_text = _extract_text(response.content)
+        updates["final_answer"] = clean_text
+        logger.info("reason_node: final answer produced (%d chars)", len(clean_text))
+
+    return updates
