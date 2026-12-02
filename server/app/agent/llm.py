@@ -5,19 +5,15 @@ All model parameters are read from application settings.
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from app.core.config import get_settings
 
 
-@lru_cache(maxsize=1)
 def get_llm() -> ChatGoogleGenerativeAI:
     """
-    Returns a cached Gemini chat model instance.
-    Uses gemini-2.0-flash by default (fast, cost-effective).
-    Override GEMINI_MODEL in .env to switch models.
+    Returns a Gemini chat model instance.
+    No caching - always reads fresh config.
     """
     settings = get_settings()
     return ChatGoogleGenerativeAI(
@@ -26,7 +22,13 @@ def get_llm() -> ChatGoogleGenerativeAI:
         temperature=settings.gemini_temperature,
         max_output_tokens=settings.gemini_max_output_tokens,
         convert_system_message_to_human=False,
-        # Force global AI Studio endpoint — avoid region quota=0
+        # Force global AI Studio endpoint
         base_url="https://generativelanguage.googleapis.com",
         api_version="v1beta",
+        # Enable streaming for faster perceived response time
+        streaming=True,
+        # Add timeout to prevent hanging requests (30 seconds)
+        timeout=30.0,
+        # Increase max retries for better reliability
+        max_retries=2,
     )

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 import logging
-from typing import Any
+from typing import Any, AsyncGenerator
 
 from langchain_core.messages import AIMessage
 
@@ -83,3 +83,51 @@ async def reason_node(state: AgentState) -> dict:
         logger.info("reason_node: final answer produced (%d chars)", len(clean_text))
 
     return updates
+
+
+async def reason_node_stream(state: AgentState) -> AsyncGenerator[str, None]:
+    """
+    Streaming version of reason_node for real-time token generation.
+    
+    Yields LLM response chunks as they are generated.
+    If LLM sends large chunks, splits them into smaller pieces for better UX.
+    """
+    llm = get_llm()
+    # Don't bind tools for streaming - tools break streaming
+    prompt = build_prompt()
+    
+    chain = prompt | llm
+    rag_context = state.get("rag_context", "")
+    
+    logger.info("Starting LLM streaming...")
+    
+    # Stream the response
+    try:
+        chunk_count = 0
+        async for chunk in chain.astream(
+            {
+                "rag_context": rag_context,
+                "messages": state["messages"],
+            }
+        ):
+            if hasattr(chunk, "content") and chunk.content:
+                chunk_count += 1
+                content = str(chunk.content)
+                logger.info(f"LLM chunk #{chunk_count}: [{content[:100]}] (length: {len(content)})")
+                
+                # If chunk is large, split it into smaller pieces for gradual display
+                if len(content) > 10:
+                    # Split by words
+                    words = content.split()
+                    for i, word in enumerate(words):
+                        # Add space except for first word
+                        if i > 0:
+                            yield " "
+                        yield word
+                else:
+                    yield content
+        
+        logger.info(f"LLM streaming complete. Total chunks: {chunk_count}")
+    except Exception as e:
+        logger.error(f"LLM streaming error: {e}", exc_info=True)
+        raise

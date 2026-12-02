@@ -22,6 +22,17 @@ langgraph-checkpoint>=2.0.0
 # ── Google APIs ───────────────────────────────────────────────────────────────
 # google-genai: new unified SDK (used by langchain-google-genai >= 2.x)
 google-genai>=3.3.0
+# Google Cloud Speech-to-Text V2 for streaming STT (optional - for Bengali)
+google-cloud-speech>=2.26.0
+
+# ── Speech-to-Text Services ───────────────────────────────────────────────────
+# Deepgram: Primary STT service (real-time WebSocket streaming, ~300ms latency)
+# Free tier: $200 credit (~40,000 minutes), no credit card required
+deepgram-sdk>=7.20.0
+
+# AssemblyAI: Alternative STT service
+# Free tier: $50 credit (~700 hours), no credit card required
+assemblyai>=1.10.0
 
 # ── RAG text splitting ────────────────────────────────────────────────────────
 langchain-text-splitters>=0.3.0

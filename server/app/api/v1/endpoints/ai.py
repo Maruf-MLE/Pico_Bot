@@ -13,10 +13,12 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.core.dependencies import get_current_user
 from app.schemas.auth import UserProfile
-from app.core.speech import AudioEncoding, transcribe_audio
+from app.core.speech import AudioEncoding
+from app.core.assemblyai_stt import transcribe_audio_with_fallback
 from app.agent.graph import PicoBotAgent
 from app.schemas.ai import (
     AudioChatResponse,
@@ -41,7 +43,8 @@ _agent = PicoBotAgent()
     summary="Transcribe audio to text",
     description=(
         "Accepts a raw audio file from the Pico bot and returns the transcribed text "
-        "using Google Speech-to-Text. Supported formats: OGG/OPUS (default), WAV, FLAC, MP3."
+        "using AssemblyAI (with Gemini fallback). Supports 99 languages via AssemblyAI, "
+        "and Bengali via Gemini fallback."
     ),
 )
 async def transcribe(
@@ -54,7 +57,7 @@ async def transcribe(
     sample_rate: int = Form(default=16000, description="Audio sample rate in Hz."),
     current_user: UserProfile = Depends(get_current_user),
 ) -> TranscribeResponse:
-    """Transcribes uploaded audio bytes to text."""
+    """Transcribes uploaded audio bytes to text using AssemblyAI with Gemini fallback."""
     audio_bytes = await audio.read()
     if not audio_bytes:
         raise HTTPException(
@@ -62,12 +65,33 @@ async def transcribe(
             detail="Empty audio file received.",
         )
 
+    # Map encoding to format string
+    format_map = {
+        AudioEncoding.WEBM_OPUS: "webm",
+        AudioEncoding.OGG_OPUS: "ogg",
+        AudioEncoding.MP3: "mp3",
+        AudioEncoding.FLAC: "flac",
+        AudioEncoding.LINEAR16: "wav",
+    }
+    source_format = format_map.get(encoding, "webm")
+
     try:
-        transcript = await transcribe_audio(
+        transcript, source = await transcribe_audio_with_fallback(
             audio_bytes,
             language_code=language_code,
-            encoding=encoding,
+            encoding=source_format,
             sample_rate_hertz=sample_rate,
+            max_duration_seconds=15.0,
+        )
+        
+        logger.info(f"Transcription via {source}: {len(transcript)} chars")
+        
+    except ValueError as exc:
+        # Duration limit exceeded
+        logger.warning("transcribe endpoint validation error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=str(exc),
         )
     except RuntimeError as exc:
         logger.error("transcribe endpoint error: %s", exc)
@@ -116,6 +140,59 @@ async def chat(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# POST /ai/chat-stream (streaming version for faster response)
+# ─────────────────────────────────────────────────────────────────────────────
+@router.post(
+    "/chat-stream",
+    summary="Chat with streaming response (faster)",
+    description=(
+        "Streams the agent's response in real-time for faster perceived response. "
+        "Returns Server-Sent Events (SSE) format."
+    ),
+)
+async def chat_stream(
+    body: ChatRequest,
+    current_user: UserProfile = Depends(get_current_user),
+) -> StreamingResponse:
+    """Streams the LangGraph agent response as tokens are generated."""
+    user_id: str = current_user.id
+
+    async def event_generator():
+        import json
+        
+        try:
+            chunk_count = 0
+            async for chunk in _agent.chat_stream(
+                audio_text=body.text,
+                session_id=body.session_id,
+                user_id=user_id,
+            ):
+                chunk_count += 1
+                # Escape special characters for JSON
+                chunk_escaped = json.dumps(chunk)
+                data = f"data: {{\"type\": \"answer\", \"text\": {chunk_escaped}}}\n\n"
+                logger.debug(f"Yielding chunk {chunk_count}: {chunk[:50] if len(chunk) > 50 else chunk}")
+                yield data
+            
+            # Send complete marker
+            logger.info(f"Stream complete. Total chunks: {chunk_count}")
+            yield f"data: {{\"type\": \"complete\"}}\n\n"
+        except Exception as exc:
+            logger.error("chat_stream endpoint error: %s", exc, exc_info=True)
+            error_escaped = json.dumps(str(exc))
+            yield f"data: {{\"type\": \"error\", \"text\": {error_escaped}}}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # POST /ai/audio-chat  (combined: transcribe + agent in one request)
 # ─────────────────────────────────────────────────────────────────────────────
 @router.post(
@@ -123,7 +200,7 @@ async def chat(
     response_model=AudioChatResponse,
     summary="Audio → AI agent reply (combined endpoint)",
     description=(
-        "Accepts a raw audio file from the Pico bot, transcribes it via Google STT, "
+        "Accepts a raw audio file from the Pico bot, transcribes it via AssemblyAI (with Gemini fallback), "
         "then sends the transcript to the LangGraph agent and returns both the transcript "
         "and the agent's final text answer in a single response."
     ),
@@ -147,13 +224,30 @@ async def audio_chat(
             detail="Empty audio file received.",
         )
 
-    # Step 1 — Transcription
+    # Map encoding to format string
+    format_map = {
+        AudioEncoding.WEBM_OPUS: "webm",
+        AudioEncoding.OGG_OPUS: "ogg",
+        AudioEncoding.MP3: "mp3",
+        AudioEncoding.FLAC: "flac",
+        AudioEncoding.LINEAR16: "wav",
+    }
+    source_format = format_map.get(encoding, "webm")
+
+    # Step 1 — Transcription with AssemblyAI/Gemini fallback
     try:
-        transcript = await transcribe_audio(
+        transcript, source = await transcribe_audio_with_fallback(
             audio_bytes,
             language_code=language_code,
-            encoding=encoding,
+            encoding=source_format,
             sample_rate_hertz=sample_rate,
+            max_duration_seconds=15.0,
+        )
+        logger.info(f"Transcription via {source}: {len(transcript)} chars")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=str(exc),
         )
     except RuntimeError as exc:
         raise HTTPException(
@@ -186,4 +280,117 @@ async def audio_chat(
         transcript=transcript,
         answer=answer,
         session_id=session_id,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /ai/audio-chat-stream (streaming version for audio input)
+# ─────────────────────────────────────────────────────────────────────────────
+@router.post(
+    "/audio-chat-stream",
+    summary="Audio → AI agent streaming reply (fastest)",
+    description=(
+        "Accepts audio, transcribes it via AssemblyAI (with Gemini fallback), then streams the agent's response in real-time. "
+        "This is the fastest endpoint for audio-based interaction."
+    ),
+)
+async def audio_chat_stream(
+    audio: UploadFile = File(..., description="Audio file from the Pico bot."),
+    session_id: str = Form(
+        default_factory=lambda: str(uuid.uuid4()),
+        description="Conversation session ID.",
+    ),
+    language_code: str = Form(default="en-US", description="BCP-47 language code."),
+    encoding: AudioEncoding = Form(default=AudioEncoding.OGG_OPUS),
+    sample_rate: int = Form(default=16000),
+    current_user: UserProfile = Depends(get_current_user),
+) -> StreamingResponse:
+    """Transcribes audio and streams the agent response."""
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Empty audio file received.",
+        )
+
+    # Map encoding to format string
+    format_map = {
+        AudioEncoding.WEBM_OPUS: "webm",
+        AudioEncoding.OGG_OPUS: "ogg",
+        AudioEncoding.MP3: "mp3",
+        AudioEncoding.FLAC: "flac",
+        AudioEncoding.LINEAR16: "wav",
+    }
+    source_format = format_map.get(encoding, "webm")
+
+    # Step 1 — Transcription with AssemblyAI/Gemini fallback
+    try:
+        transcript, source = await transcribe_audio_with_fallback(
+            audio_bytes,
+            language_code=language_code,
+            encoding=source_format,
+            sample_rate_hertz=sample_rate,
+            max_duration_seconds=15.0,
+        )
+        logger.info(f"Transcription via {source}: {len(transcript)} chars")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=str(exc),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Speech-to-Text service error: {exc}",
+        )
+
+    if not transcript:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Could not detect speech in the uploaded audio.",
+        )
+
+    # Step 2 — Stream agent response
+    user_id: str = current_user.id
+
+    async def event_generator():
+        import json
+        
+        # First, send the transcript
+        transcript_escaped = json.dumps(transcript)
+        yield f"data: {{\"type\": \"transcript\", \"text\": {transcript_escaped}}}\n\n"
+        
+        logger.info(f"Starting streaming for session {session_id}")
+        
+        try:
+            chunk_count = 0
+            full_response = ""
+            async for chunk in _agent.chat_stream(
+                audio_text=transcript,
+                session_id=session_id,
+                user_id=user_id,
+            ):
+                chunk_count += 1
+                full_response += chunk
+                # Escape special characters for JSON
+                chunk_escaped = json.dumps(chunk)
+                data = f"data: {{\"type\": \"answer\", \"text\": {chunk_escaped}}}\n\n"
+                logger.debug(f"Yielding chunk {chunk_count}: {chunk[:50]}")
+                yield data
+            
+            # Send complete marker
+            logger.info(f"Stream complete. Total chunks: {chunk_count}, Total length: {len(full_response)}")
+            yield f"data: {{\"type\": \"complete\"}}\n\n"
+        except Exception as exc:
+            logger.error("audio_chat_stream error: %s", exc, exc_info=True)
+            error_escaped = json.dumps(str(exc))
+            yield f"data: {{\"type\": \"error\", \"text\": {error_escaped}}}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-time STT Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 { color: #333; }
+        button {
+            padding: 15px 30px;
+            font-size: 16px;
+            margin: 10px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        #startBtn {
+            background: #4CAF50;
+            color: white;
+        }
+        #startBtn:hover { background: #45a049; }
+        #stopBtn {
+            background: #f44336;
+            color: white;
+        }
+        #stopBtn:hover { background: #da190b; }
+        #stopBtn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .transcript-box {
+            margin-top: 20px;
+            padding: 20px;
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            min-height: 100px;
+        }
+        .interim { color: #999; font-style: italic; }
+        .final { color: #000; font-weight: bold; }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+            font-weight: bold;
+        }
+        .status.connected { background: #d4edda; color: #155724; }
+        .status.disconnected { background: #f8d7da; color: #721c24; }
+        .status.error { background: #fff3cd; color: #856404; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎤 Real-time Speech-to-Text Test</h1>
+        
+        <div id="status" class="status disconnected">Status: Disconnected</div>
+        
+        <div>
+            <button id="startBtn">🎙️ Start Recording</button>
+            <button id="stopBtn" disabled>⏹️ Stop Recording</button>
+        </div>
+        
+        <div class="transcript-box">
+            <h3>Transcript:</h3>
+            <div id="interimTranscript" class="interim"></div>
+            <div id="finalTranscript" class="final"></div>
+        </div>
+    </div>
+
+    <script>
+        let websocket = null;
+        let mediaRecorder = null;
+        let audioStream = null;
+        
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const statusDiv = document.getElementById('status');
+        const interimDiv = document.getElementById('interimTranscript');
+        const finalDiv = document.getElementById('finalTranscript');
+        
+        function updateStatus(message, type) {
+            statusDiv.textContent = `Status: ${message}`;
+            statusDiv.className = `status ${type}`;
+        }
+        
+        startBtn.addEventListener('click', async () => {
+            try {
+                // 1. Connect to WebSocket
+                updateStatus('Connecting...', 'disconnected');
+                websocket = new WebSocket('ws://localhost:8000/api/v1/realtime/stt');
+                
+                websocket.onopen = () => {
+                    updateStatus('Connected - Waiting for ready...', 'connected');
+                };
+                
+                websocket.onmessage = (event) => {
+                    const data = JSON.parse(event.data);
+                    console.log('Received:', data);
+                    
+                    if (data.type === 'ready') {
+                        updateStatus('Ready! Start speaking...', 'connected');
+                    } else if (data.type === 'transcript') {
+                        if (data.is_final) {
+                            // Final transcript - add to final div
+                            finalDiv.textContent += data.text + ' ';
+                            interimDiv.textContent = '';
+                        } else {
+                            // Interim transcript - show in interim div
+                            interimDiv.textContent = data.text;
+                        }
+                    } else if (data.type === 'error') {
+                        updateStatus(`Error: ${data.message}`, 'error');
+                    }
+                };
+                
+                websocket.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    updateStatus('WebSocket error', 'error');
+                };
+                
+                websocket.onclose = () => {
+                    updateStatus('Disconnected', 'disconnected');
+                    startBtn.disabled = false;
+                    stopBtn.disabled = true;
+                };
+                
+                // Wait for WebSocket to be ready
+                await new Promise(resolve => {
+                    const checkReady = setInterval(() => {
+                        if (websocket.readyState === WebSocket.OPEN) {
+                            clearInterval(checkReady);
+                            resolve();
+                        }
+                    }, 100);
+                });
+                
+                // 2. Get microphone access
+                audioStream = await navigator.mediaDevices.getUserMedia({ 
+                    audio: {
+                        channelCount: 1,
+                        sampleRate: 16000,
+                    }
+                });
+                
+                // 3. Create MediaRecorder to capture audio chunks
+                const options = { mimeType: 'audio/webm' };
+                mediaRecorder = new MediaRecorder(audioStream, options);
+                
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0 && websocket.readyState === WebSocket.OPEN) {
+                        // Send audio chunk to backend
+                        websocket.send(event.data);
+                        console.log(`Sent ${event.data.size} bytes`);
+                    }
+                };
+                
+                // Start recording with 100ms chunks (real-time)
+                mediaRecorder.start(100);
+                
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                
+                updateStatus('🎙️ Recording... Speak now!', 'connected');
+                
+            } catch (error) {
+                console.error('Error starting:', error);
+                updateStatus(`Error: ${error.message}`, 'error');
+            }
+        });
+        
+        stopBtn.addEventListener('click', () => {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+            }
+            
+            if (audioStream) {
+                audioStream.getTracks().forEach(track => track.stop());
+            }
+            
+            if (websocket) {
+                websocket.close();
+            }
+            
+            updateStatus('Stopped', 'disconnected');
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+        });
+    </script>
+</body>
+</html>

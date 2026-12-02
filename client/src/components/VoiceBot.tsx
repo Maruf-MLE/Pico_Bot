@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useVoiceBot, type BotStatus, type ChatMessage } from "@/hooks/useVoiceBot";
+import { useVoiceBot, type BotStatus, type ChatMessage, type TimingInfo } from "@/hooks/useVoiceBot";
 
 // ── Status labels ─────────────────────────────────────────────────────────────
 
 const STATUS_LABEL: Record<BotStatus, string> = {
   idle: "Press to speak",
   recording: "Listening…",
-  processing: "Thinking…",
+  transcribing: "Transcribing…",
+  thinking: "AI Thinking…",
   speaking: "Speaking…",
   error: "Error — tap to retry",
 };
@@ -16,7 +17,8 @@ const STATUS_LABEL: Record<BotStatus, string> = {
 const STATUS_COLOR: Record<BotStatus, string> = {
   idle: "text-gray-400",
   recording: "text-red-400",
-  processing: "text-indigo-400",
+  transcribing: "text-yellow-400",
+  thinking: "text-indigo-400",
   speaking: "text-emerald-400",
   error: "text-red-500",
 };
@@ -31,7 +33,7 @@ function MicButton({
   onClick: () => void;
 }) {
   const isRecording = status === "recording";
-  const isProcessing = status === "processing";
+  const isProcessing = status === "transcribing" || status === "thinking";
   const isSpeaking = status === "speaking";
   const disabled = isProcessing;
 
@@ -147,10 +149,71 @@ function ChatBubble({ msg }: { msg: ChatMessage }) {
   );
 }
 
+// ── Timing Display ────────────────────────────────────────────────────────────
+
+function TimingDisplay({ timingInfo }: { timingInfo: TimingInfo }) {
+  if (!timingInfo.totalDuration) return null;
+
+  return (
+    <div className="mt-3 w-full rounded-lg border border-gray-700 bg-gray-800/50 p-3">
+      <p className="mb-2 text-xs font-semibold text-gray-300">Performance Metrics</p>
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        {/* Recording */}
+        {timingInfo.recordingDuration !== undefined && (
+          <div className="flex items-center justify-between rounded bg-gray-700/50 px-2 py-1.5">
+            <span className="text-gray-400">🎤 Recording:</span>
+            <span className="font-mono font-semibold text-red-400">
+              {(timingInfo.recordingDuration / 1000).toFixed(2)}s
+            </span>
+          </div>
+        )}
+
+        {/* Transcribe */}
+        {timingInfo.transcribeDuration !== undefined && (
+          <div className="flex items-center justify-between rounded bg-gray-700/50 px-2 py-1.5">
+            <span className="text-gray-400">📝 Transcribe:</span>
+            <span className="font-mono font-semibold text-yellow-400">
+              {(timingInfo.transcribeDuration / 1000).toFixed(2)}s
+            </span>
+          </div>
+        )}
+
+        {/* LLM */}
+        {timingInfo.llmDuration !== undefined && (
+          <div className="flex items-center justify-between rounded bg-gray-700/50 px-2 py-1.5">
+            <span className="text-gray-400">🧠 AI Response:</span>
+            <span className="font-mono font-semibold text-indigo-400">
+              {(timingInfo.llmDuration / 1000).toFixed(2)}s
+            </span>
+          </div>
+        )}
+
+        {/* TTS */}
+        {timingInfo.ttsDuration !== undefined && (
+          <div className="flex items-center justify-between rounded bg-gray-700/50 px-2 py-1.5">
+            <span className="text-gray-400">🔊 TTS:</span>
+            <span className="font-mono font-semibold text-emerald-400">
+              {(timingInfo.ttsDuration / 1000).toFixed(2)}s
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Total */}
+      <div className="mt-2 flex items-center justify-between rounded bg-indigo-900/30 px-2 py-1.5">
+        <span className="text-xs font-semibold text-gray-300">⚡ Total Time:</span>
+        <span className="font-mono text-sm font-bold text-indigo-300">
+          {(timingInfo.totalDuration / 1000).toFixed(2)}s
+        </span>
+      </div>
+    </div>
+  );
+}
+
 // ── Main VoiceBot component ───────────────────────────────────────────────────
 
 export function VoiceBot({ sessionId }: { sessionId: string }) {
-  const { status, messages, errorMessage, toggle } = useVoiceBot(sessionId);
+  const { status, messages, errorMessage, timingInfo, detailedStatus, realtimeTranscript, toggle } = useVoiceBot(sessionId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to latest message
@@ -167,7 +230,7 @@ export function VoiceBot({ sessionId }: { sessionId: string }) {
         </div>
         <div>
           <p className="text-sm font-semibold text-white">Pico Bot</p>
-          <p className="text-xs text-gray-400">AI Voice Assistant</p>
+          <p className="text-xs text-gray-400">AI Voice Assistant (Real-time ⚡)</p>
         </div>
         {/* Live status dot */}
         <div className="ml-auto flex items-center gap-1.5">
@@ -177,7 +240,9 @@ export function VoiceBot({ sessionId }: { sessionId: string }) {
                 ? "bg-gray-600"
                 : status === "recording"
                 ? "animate-pulse bg-red-500"
-                : status === "processing"
+                : status === "transcribing"
+                ? "animate-pulse bg-yellow-400"
+                : status === "thinking"
                 ? "animate-pulse bg-indigo-400"
                 : "animate-pulse bg-emerald-400"
             }`}
@@ -193,17 +258,38 @@ export function VoiceBot({ sessionId }: { sessionId: string }) {
         {messages.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <p className="text-center text-sm text-gray-600">
-              Press the mic button below and start talking to Pico Bot.
+              Press the mic button below and start talking to Pico Bot.<br/>
+              <span className="text-xs text-gray-700 mt-1 block">Real-time transcription enabled ⚡</span>
             </p>
           </div>
         ) : (
           messages.map((msg) => <ChatBubble key={msg.id} msg={msg} />)
         )}
+        
+        {/* Real-time transcript preview (while recording) */}
+        {status === "recording" && realtimeTranscript && (
+          <div className="flex justify-end">
+            <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-indigo-600/50 px-4 py-2.5 text-sm leading-relaxed text-white animate-pulse border border-indigo-400">
+              {realtimeTranscript}
+              <p className="mt-1 text-right text-[10px] text-indigo-300">
+                Live transcription...
+              </p>
+            </div>
+          </div>
+        )}
+        
         <div ref={bottomRef} />
       </div>
 
       {/* Controls */}
       <div className="flex flex-col items-center gap-3 border-t border-gray-800 bg-gray-900/80 px-4 py-5">
+        {/* Detailed Status Display */}
+        <div className="w-full text-center">
+          <p className={`text-sm font-medium transition-colors ${STATUS_COLOR[status]}`}>
+            {detailedStatus}
+          </p>
+        </div>
+
         {/* Waveform (recording only) */}
         <div className="h-8">
           {status === "recording" ? <WaveformBars /> : null}
@@ -211,6 +297,7 @@ export function VoiceBot({ sessionId }: { sessionId: string }) {
 
         <MicButton status={status} onClick={toggle} />
 
+        {/* Error message or status */}
         <p
           className={`text-xs font-medium transition-colors ${STATUS_COLOR[status]}`}
         >
@@ -218,6 +305,9 @@ export function VoiceBot({ sessionId }: { sessionId: string }) {
             ? errorMessage
             : STATUS_LABEL[status]}
         </p>
+
+        {/* Timing Display */}
+        <TimingDisplay timingInfo={timingInfo} />
       </div>
     </div>
   );

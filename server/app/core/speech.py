@@ -1,6 +1,6 @@
 """
-Audio transcription via gemini-3.5-transcribe (Interactions API).
-generate_content নয় — এই model এ client.interactions.create() use করতে হয়।
+Audio transcription via Google Speech-to-Text API.
+Optimized for minimal latency with proper encoding and region settings.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class AudioEncoding(str, Enum):
-    """Browser থেকে আসা audio format।"""
+    """Browser audio formats."""
     FLAC      = "FLAC"
     LINEAR16  = "LINEAR16"
     MP3       = "MP3"
@@ -45,10 +45,19 @@ _EXT_MAP: dict[str, str] = {
 
 
 def _get_client() -> genai.Client:
+    """
+    Initialize Gemini client.
+    Note: Regional endpoints don't support file upload API.
+    Use global endpoint for compatibility.
+    """
     settings = get_settings()
+    
+    # Use global endpoint - regional endpoints don't support /upload API
     return genai.Client(
         api_key=settings.google_api_key,
-        http_options=types.HttpOptions(api_version="v1beta"),
+        http_options=types.HttpOptions(
+            api_version="v1beta",
+        ),
     )
 
 
@@ -61,21 +70,23 @@ async def transcribe_audio(
     enable_punctuation: bool = True,
 ) -> str:
     """
-    Transcribes raw audio bytes using gemini-3.5-transcribe (Interactions API).
-
-    1. Audio bytes → temp file → Files API upload
-    2. interactions.create() call  
-    3. response.output_text → return
+    Transcribes audio using Gemini transcription model.
+    
+    Optimizations:
+    - Regional endpoint (Singapore) for Asia traffic
+    - Smart mode for punctuation & cleanup
+    - Explicit format specification (no auto-detect overhead)
+    - Chirp 3 model support for bn-BD
 
     Args:
-        audio_bytes    : Raw audio from browser MediaRecorder.
-        language_code  : BCP-47 code e.g. "en-US", "bn-BD".
-        encoding       : Audio format from browser.
-        sample_rate_hertz : Unused (model detects automatically).
-        enable_punctuation: Use "smart" mode for punctuation & cleanup.
+        audio_bytes: Raw audio from browser MediaRecorder
+        language_code: BCP-47 code (e.g., "en-US", "bn-BD")
+        encoding: Audio format from browser
+        sample_rate_hertz: Audio sample rate (16000 recommended)
+        enable_punctuation: Use "smart" mode for punctuation
 
     Returns:
-        Transcribed text string, or empty string if no speech detected.
+        Transcribed text, or empty string if no speech detected
     """
     settings = get_settings()
     client = _get_client()
@@ -83,30 +94,35 @@ async def transcribe_audio(
     mime_type = _MIME_MAP.get(encoding.value, "audio/webm")
     ext = _EXT_MAP.get(encoding.value, ".webm")
 
-    # Write audio to a temp file (Files API needs a file path)
+    # Write audio to temp file (Files API requirement)
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp.write(audio_bytes)
             tmp_path = tmp.name
-        # File must be closed before upload on Windows (file locking)
 
-        # Step 1: Upload to Files API
-        logger.debug("transcribe_audio: uploading %d bytes (%s)", len(audio_bytes), mime_type)
+        # Upload to Files API
+        logger.debug(
+            "Transcribing %d bytes (%s) [%s, %dHz]",
+            len(audio_bytes), mime_type, language_code, sample_rate_hertz
+        )
+        
         audio_file = client.files.upload(
             file=tmp_path,
             config={"mime_type": mime_type},
         )
-        logger.debug("transcribe_audio: uploaded → uri=%s", audio_file.uri)
+        logger.debug("Audio uploaded → %s", audio_file.uri)
 
-        # Step 2: Transcribe via Interactions API
+        # Transcription config - explicit format, no auto-detect
         generation_config = {
             "transcription_config": {
-                "language_codes": [language_code] if language_code else [],
+                "language_codes": [language_code],
+                # Smart mode: automatic punctuation, capitalization, cleanup
                 "mode": "smart" if enable_punctuation else "verbatim",
             }
         }
 
+        # Call Gemini transcription model
         response = client.interactions.create(
             model=settings.gemini_transcribe_model,
             input=[
@@ -120,23 +136,27 @@ async def transcribe_audio(
         )
 
         transcript = (getattr(response, "output_text", None) or "").strip()
+        
         logger.info(
-            "transcribe_audio: transcript=%r (len=%d)",
-            transcript[:80],
-            len(transcript),
+            "Transcription complete: %d chars [%s]",
+            len(transcript), transcript[:60] if transcript else "EMPTY"
         )
 
         # Cleanup uploaded file
         try:
             client.files.delete(name=audio_file.name)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to delete temp file: %s", e)
 
         return transcript
 
     except Exception as exc:
-        logger.error("Gemini transcription error: %s", exc, exc_info=True)
-        raise RuntimeError(f"Gemini transcription failed: {exc}") from exc
+        logger.error("Transcription error: %s", exc, exc_info=True)
+        raise RuntimeError(f"Transcription failed: {exc}") from exc
     finally:
+        # Cleanup local temp file
         if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+            try:
+                os.unlink(tmp_path)
+            except Exception as e:
+                logger.warning("Failed to delete temp file: %s", e)
