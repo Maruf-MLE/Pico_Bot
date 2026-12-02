@@ -170,11 +170,31 @@ export function useVoiceBot(sessionId: string) {
             } else if (data.type === "transcript") {
               const text = data.text;
               
+              console.log("📨 Transcript received:", {
+                text,
+                is_final: data.is_final,
+                speech_final: data.speech_final,
+                length: text.length
+              });
+              
+              // Always update finalTranscriptRef with latest transcript
+              // Keep the longest/most complete version
+              if (text && text.length > 0) {
+                // Update if this is longer or if it's a final result
+                if (!finalTranscriptRef.current || 
+                    text.length > finalTranscriptRef.current.length || 
+                    data.is_final || 
+                    data.speech_final) {
+                  finalTranscriptRef.current = text;
+                  console.log("💾 Saved final transcript:", text);
+                }
+              }
+              
               if (data.is_final || data.speech_final) {
-                // Final transcript
-                finalTranscriptRef.current = text;
+                // Final transcript - definitive
                 setRealtimeTranscript(text);
                 setDetailedStatus(`🎤 "${text}"`);
+                console.log("✅ Final transcript confirmed:", text);
               } else {
                 // Interim transcript
                 setRealtimeTranscript(text);
@@ -252,6 +272,20 @@ export function useVoiceBot(sessionId: string) {
       };
 
       recorder.onstop = async () => {
+        console.log("🛑 Recording stopped, waiting for final transcript...");
+        console.log("📊 Current finalTranscriptRef:", finalTranscriptRef.current);
+        console.log("📊 Current realtimeTranscript:", realtimeTranscript);
+        
+        // Don't stop stream and disconnect immediately
+        // Wait for final transcript from WebSocket
+        setDetailedStatus("⏳ Waiting for final transcript...");
+        
+        // Wait 3 seconds for Deepgram to process remaining audio and send final transcript
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        
+        console.log("⏰ Wait complete. Final transcript:", finalTranscriptRef.current);
+        
+        // Now close connections
         stopStream();
         disconnectWebSocket();
         
@@ -260,13 +294,23 @@ export function useVoiceBot(sessionId: string) {
         });
         
         // Use the final transcript from WebSocket
-        const transcript = finalTranscriptRef.current || "";
+        // Fallback to realtimeTranscript if finalTranscriptRef is empty
+        let transcript = finalTranscriptRef.current || "";
         
-        if (transcript) {
+        // If still empty, try to use the last interim transcript we received
+        if (!transcript && realtimeTranscript) {
+          console.log("⚠️ Using interim transcript as fallback:", realtimeTranscript);
+          transcript = realtimeTranscript;
+        }
+        
+        console.log("📤 Final transcript to send:", transcript);
+        
+        if (transcript && transcript.trim().length > 0) {
           addMessage("user", transcript);
           await sendTranscriptToAI(transcript);
         } else {
-          setErrorMessage("No speech detected");
+          console.error("❌ No transcript available after wait");
+          setErrorMessage("No speech detected. Please try again.");
           setStatus("error");
           setDetailedStatus("❌ No speech detected");
         }
@@ -296,9 +340,12 @@ export function useVoiceBot(sessionId: string) {
         recordingEnd: endTime,
         recordingDuration: prev.recordingStart ? endTime - prev.recordingStart : 0,
       }));
+      
+      // Stop the recorder (triggers onstop event)
       mediaRecorderRef.current.stop();
-      setStatus("thinking");
-      setDetailedStatus("🧠 AI thinking...");
+      
+      // Don't change status immediately - wait for final transcript
+      setDetailedStatus("⏳ Processing final transcript...");
     }
   }, []);
 
