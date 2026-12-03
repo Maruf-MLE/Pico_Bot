@@ -452,7 +452,7 @@ export function useVoiceBot(sessionId: string) {
           utterance.volume = 1.0;
           
           utterance.onend = () => {
-            console.log(`✅ Finished speaking: "${sentence.substring(0, 30)}..."`);
+            console.log(`✅ Finished speaking: "${sentence}"`);
             resolve();
           };
           
@@ -521,19 +521,36 @@ export function useVoiceBot(sessionId: string) {
         if (done) {
           console.log("✅ Stream reading complete");
           
+          // Mark streaming as complete FIRST
+          isStreamingComplete = true;
+          
           // Speak any remaining sentence buffer (even without ending punctuation)
           if (sentenceBuffer.trim()) {
             console.log(`📝 Final sentence buffer: "${sentenceBuffer}"`);
             speechQueue.push(sentenceBuffer.trim());
             sentenceBuffer = ""; // Clear the buffer
-          }
-          
-          // Mark streaming as complete
-          isStreamingComplete = true;
-          
-          // Start speaking the final sentence if not already speaking
-          if (!isSpeaking) {
-            speakNextInQueue();
+            
+            // Trigger speaking if not already speaking
+            if (!isSpeaking) {
+              console.log("🎤 Triggering final sentence speech");
+              speakNextInQueue();
+            }
+          } else {
+            console.log("ℹ️ No remaining buffer, checking if speech queue is done");
+            // If no buffer and not speaking, finish immediately
+            if (!isSpeaking && speechQueue.length === 0) {
+              const ttsEnd = Date.now();
+              setTimingInfo((prev) => ({
+                ...prev,
+                ttsEnd,
+                ttsDuration: ttsEnd - ttsStart,
+                totalDuration: prev.recordingStart ? ttsEnd - prev.recordingStart : 0,
+              }));
+              
+              setStatus("idle");
+              setDetailedStatus("✅ Ready");
+              console.log("🏁 Full conversation cycle complete (no final buffer)");
+            }
           }
           
           break;
@@ -578,34 +595,42 @@ export function useVoiceBot(sessionId: string) {
               
               // Check if we have complete sentences to speak
               const sentences = sentenceBuffer.match(/[^.!?]+[.!?]+/g);
+              console.log(`🔍 Sentence detection - Buffer: "${sentenceBuffer}", Found sentences: ${sentences ? sentences.length : 0}`);
+              
               if (sentences && sentences.length > 0) {
-                // Extract complete sentences
-                const completeSentences = sentences.slice(0, -1); // All but possibly incomplete last
-                const lastMatch = sentenceBuffer.match(/[^.!?]+[.!?]+$/);
+                console.log(`📋 All matched sentences:`, sentences);
+                
+                // Check if the buffer ends with punctuation (meaning all sentences are complete)
+                const endsWithPunctuation = /[.!?]$/.test(sentenceBuffer.trim());
+                console.log(`🎯 Buffer ends with punctuation: ${endsWithPunctuation}`);
+                
+                // If buffer ends with punctuation, speak ALL sentences
+                // Otherwise, keep the last one in buffer (it might be incomplete)
+                const completeSentences = endsWithPunctuation ? sentences : sentences.slice(0, -1);
                 
                 if (completeSentences.length > 0) {
-                  console.log(`🎯 Found ${completeSentences.length} complete sentences`);
+                  console.log(`🎯 Found ${completeSentences.length} complete sentences to speak now`);
                   
                   // Add to speech queue
                   completeSentences.forEach(s => {
                     const trimmed = s.trim();
                     if (trimmed) {
                       speechQueue.push(trimmed);
-                      console.log(`➕ Added to queue: "${trimmed.substring(0, 50)}..."`);
+                      console.log(`➕ Added to queue: "${trimmed}"`);
                     }
                   });
                   
-                  // Keep only the incomplete part in buffer
-                  if (lastMatch) {
+                  // Keep only the incomplete part in buffer (if any)
+                  if (endsWithPunctuation) {
                     sentenceBuffer = "";
+                    console.log(`📦 Buffer cleared (all sentences were complete)`);
                   } else {
-                    // Find where the last complete sentence ends
-                    const lastSentence = completeSentences[completeSentences.length - 1];
+                    // Keep the last sentence that might be incomplete
+                    const lastSentence = sentences[sentences.length - 1];
                     const lastIndex = sentenceBuffer.lastIndexOf(lastSentence) + lastSentence.length;
                     sentenceBuffer = sentenceBuffer.substring(lastIndex);
+                    console.log(`📦 Remaining buffer (incomplete sentence): "${sentenceBuffer}"`);
                   }
-                  
-                  console.log(`📦 Remaining buffer: "${sentenceBuffer}"`);
                   
                   // Start speaking if not already
                   speakNextInQueue();
@@ -640,6 +665,21 @@ export function useVoiceBot(sessionId: string) {
               }
             } else if (data.type === "complete") {
               console.log(`✅ Stream complete signal received. Final answer length: ${botAnswer.length}`);
+              console.log(`📦 Current sentence buffer: "${sentenceBuffer}"`);
+              console.log(`📋 Speech queue length: ${speechQueue.length}, isSpeaking: ${isSpeaking}`);
+              
+              // IMPORTANT: Speak any remaining sentence buffer NOW
+              if (sentenceBuffer.trim()) {
+                console.log(`🎯 Adding final sentence buffer to queue: "${sentenceBuffer.trim()}"`);
+                speechQueue.push(sentenceBuffer.trim());
+                sentenceBuffer = ""; // Clear the buffer
+                
+                // Trigger speaking if not already speaking
+                if (!isSpeaking) {
+                  console.log("🔊 Starting to speak final sentence");
+                  speakNextInQueue();
+                }
+              }
               
               isStreamingComplete = true;
               const llmEnd = Date.now();
