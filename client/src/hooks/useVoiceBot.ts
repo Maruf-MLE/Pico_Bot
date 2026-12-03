@@ -521,10 +521,18 @@ export function useVoiceBot(sessionId: string) {
         if (done) {
           console.log("✅ Stream reading complete");
           
-          // Speak any remaining sentence buffer
+          // Speak any remaining sentence buffer (even without ending punctuation)
           if (sentenceBuffer.trim()) {
             console.log(`📝 Final sentence buffer: "${sentenceBuffer}"`);
             speechQueue.push(sentenceBuffer.trim());
+            sentenceBuffer = ""; // Clear the buffer
+          }
+          
+          // Mark streaming as complete
+          isStreamingComplete = true;
+          
+          // Start speaking the final sentence if not already speaking
+          if (!isSpeaking) {
             speakNextInQueue();
           }
           
@@ -560,6 +568,9 @@ export function useVoiceBot(sessionId: string) {
                 console.log(`⏭️ Skipping metadata-only chunk`);
                 continue;
               }
+              
+              // Remove newlines and extra whitespace for TTS
+              cleanChunk = cleanChunk.replace(/\\n/g, ' ').replace(/\n/g, ' ').replace(/\s+/g, ' ');
               
               sentenceBuffer += cleanChunk;
               
