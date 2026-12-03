@@ -34,21 +34,25 @@ router = APIRouter(prefix="/realtime", tags=["realtime-stt"])
 @router.websocket("/stt")
 async def realtime_stt_websocket(
     websocket: WebSocket,
+    language: str = "en",
     # user: UserProfile = Depends(get_current_user_ws),  # TODO: Add WS auth
 ):
     """
     Real-time Speech-to-Text WebSocket endpoint.
     
     Protocol:
-    1. Client connects to ws://localhost:8000/api/v1/realtime/stt
+    1. Client connects to ws://localhost:8000/api/v1/realtime/stt?language=bn
     2. Client sends audio chunks as binary data
     3. Server streams back JSON messages:
        - {"type": "transcript", "text": "...", "is_final": false}
        - {"type": "error", "message": "..."}
     4. Client sends {"type": "stop"} to end session
+    
+    Query parameters:
+    - language: Language code (e.g., "en", "bn", "hi", "es") - default "en"
     """
     await websocket.accept()
-    logger.info("🔌 Real-time STT WebSocket connected")
+    logger.info(f"🔌 Real-time STT WebSocket connected (language={language})")
     
     if not DEEPGRAM_AVAILABLE:
         await websocket.send_json({
@@ -74,13 +78,13 @@ async def realtime_stt_websocket(
         # Connect to Deepgram
         async with deepgram_client.listen.v1.connect(
             model="nova-3",
-            language="en",
+            language=language,
             smart_format=True,
             interim_results=True,
             endpointing=300,  # ms of silence before considering speech ended
         ) as dg_connection:
             
-            logger.info("✅ Deepgram WebSocket connected")
+            logger.info(f"✅ Deepgram WebSocket connected (language={language})")
             
             # Deepgram event handlers
             async def on_open(open_event):

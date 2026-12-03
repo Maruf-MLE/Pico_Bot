@@ -24,6 +24,8 @@ langgraph-checkpoint>=2.0.0
 google-genai>=3.3.0
 # Google Cloud Speech-to-Text V2 for streaming STT (optional - for Bengali)
 google-cloud-speech>=2.26.0
+# Google Cloud Text-to-Speech for Bengali and other languages
+google-cloud-texttospeech>=2.14.1
 
 # ── Speech-to-Text Services ───────────────────────────────────────────────────
 # Deepgram: Primary STT service (real-time WebSocket streaming, ~300ms latency)

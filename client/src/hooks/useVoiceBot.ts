@@ -82,13 +82,14 @@ function cleanBotAnswer(text: string): string {
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
 
-export function useVoiceBot(sessionId: string) {
+export function useVoiceBot(sessionId: string, languageCode: string = "en-US") {
   const [status, setStatus] = useState<BotStatus>("idle");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [timingInfo, setTimingInfo] = useState<TimingInfo>({});
   const [detailedStatus, setDetailedStatus] = useState<string>("Ready");
   const [realtimeTranscript, setRealtimeTranscript] = useState<string>("");
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -96,6 +97,29 @@ export function useVoiceBot(sessionId: string) {
   const streamRef = useRef<MediaStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const finalTranscriptRef = useRef<string>("");
+
+  // Load available voices
+  useEffect(() => {
+    const loadVoices = () => {
+      const voices = window.speechSynthesis?.getVoices() || [];
+      setAvailableVoices(voices);
+      console.log(`🔊 Loaded ${voices.length} voices:`, voices.map(v => `${v.name} (${v.lang})`));
+    };
+
+    // Load voices initially
+    loadVoices();
+
+    // Chrome loads voices asynchronously
+    if (window.speechSynthesis) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }
+
+    return () => {
+      if (window.speechSynthesis) {
+        window.speechSynthesis.onvoiceschanged = null;
+      }
+    };
+  }, []);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -139,6 +163,58 @@ export function useVoiceBot(sessionId: string) {
     return token;
   };
 
+  // ── Backend TTS fallback (for languages without browser voices) ───────────
+  const speakWithBackendTTS = async (text: string): Promise<void> => {
+    try {
+      const token = await getAccessToken();
+      const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      
+      console.log(`🌐 Using backend TTS for ${languageCode}`);
+      
+      const formData = new FormData();
+      formData.append("text", text);
+      formData.append("language_code", languageCode);
+      
+      const response = await fetch(`${API_URL}/api/v1/ai/text-to-speech`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Backend TTS failed: ${response.status}`);
+      }
+      
+      // Get audio blob
+      const audioBlob = await response.blob();
+      console.log(`📥 Received audio: ${audioBlob.size} bytes`);
+      
+      // Play the audio
+      return new Promise<void>((resolve, reject) => {
+        const audio = new Audio(URL.createObjectURL(audioBlob));
+        
+        audio.onended = () => {
+          console.log("✅ Backend TTS playback complete");
+          URL.revokeObjectURL(audio.src);
+          resolve();
+        };
+        
+        audio.onerror = (e) => {
+          console.error("❌ Audio playback error:", e);
+          URL.revokeObjectURL(audio.src);
+          reject(e);
+        };
+        
+        audio.play().catch(reject);
+      });
+    } catch (error) {
+      console.error("❌ Backend TTS error:", error);
+      throw error;
+    }
+  };
+
   // ── Play TTS using browser Web Speech API ─────────────────────────────────
   const speak = useCallback((text: string): Promise<void> => {
     return new Promise((resolve) => {
@@ -156,13 +232,39 @@ export function useVoiceBot(sessionId: string) {
         return;
       }
       
-      console.log(`🎤 Starting TTS - Text length: ${trimmed.length} chars`);
+      console.log(`🎤 Starting TTS - Text length: ${trimmed.length} chars, Language: ${languageCode}`);
       
       // Cancel any ongoing speech
       window.speechSynthesis.cancel();
       
+      // Get available voices
+      const voices = window.speechSynthesis.getVoices();
+      console.log(`🔊 Available voices:`, voices.map(v => `${v.name} (${v.lang})`));
+      
+      // Find best voice for the selected language
+      const langCode = languageCode.toLowerCase();
+      const baseLanguage = langCode.split("-")[0]; // e.g., "bn" from "bn-BD"
+      
+      // Try to find a voice matching the language
+      let selectedVoice = voices.find(v => v.lang.toLowerCase() === langCode) || // Exact match (bn-BD)
+                          voices.find(v => v.lang.toLowerCase().startsWith(baseLanguage)) || // Base match (bn)
+                          voices.find(v => v.lang.toLowerCase().includes(baseLanguage)) || // Partial match
+                          null;
+      
+      if (selectedVoice) {
+        console.log(`✅ Selected voice: ${selectedVoice.name} (${selectedVoice.lang})`);
+      } else {
+        console.warn(`⚠️ No ${languageCode} voice found. Trying backend TTS...`);
+        // Use backend TTS as fallback
+        speakWithBackendTTS(trimmed).then(resolve).catch((err) => {
+          console.error("Backend TTS failed, skipping audio:", err);
+          resolve();
+        });
+        return;
+      }
+      
       // For long text (>200 chars), split into sentences to avoid browser TTS cutoff
-      const sentences = trimmed.match(/[^.!?]+[.!?]+/g) || [trimmed];
+      const sentences = trimmed.match(/[^.!?।]+[.!?।]+/g) || [trimmed]; // Added Bengali danda (।)
       console.log(`📋 Split into ${sentences.length} sentences for TTS`);
       
       let currentIndex = 0;
@@ -184,7 +286,13 @@ export function useVoiceBot(sessionId: string) {
         console.log(`🔊 Speaking sentence ${currentIndex + 1}/${sentences.length}: "${sentence.substring(0, 50)}..."`);
         
         const utterance = new SpeechSynthesisUtterance(sentence);
-        utterance.lang = "en-US";
+        utterance.lang = languageCode;
+        
+        // Set the selected voice if available
+        if (selectedVoice) {
+          utterance.voice = selectedVoice;
+        }
+        
         utterance.rate = 1.0;
         utterance.pitch = 1.0;
         utterance.volume = 1.0;
@@ -197,7 +305,7 @@ export function useVoiceBot(sessionId: string) {
         };
         
         utterance.onerror = (event) => {
-          console.error(`❌ TTS error on sentence ${currentIndex + 1}:`, event.error);
+          console.error(`❌ TTS error on sentence ${currentIndex + 1}:`, event.error, event);
           currentIndex++;
           speakNextSentence();
         };
@@ -207,16 +315,21 @@ export function useVoiceBot(sessionId: string) {
       
       speakNextSentence();
     });
-  }, []);
+  }, [languageCode]);
 
   // ── Connect to real-time WebSocket ─────────────────────────────────────────
   const connectWebSocket = useCallback(() => {
     return new Promise<void>((resolve, reject) => {
       try {
-        const ws = new WebSocket("ws://localhost:8000/api/v1/realtime/stt");
+        // Extract language code (e.g., "bn-BD" -> "bn", "en-US" -> "en")
+        const langCode = languageCode.split("-")[0].toLowerCase();
+        const wsUrl = `ws://localhost:8000/api/v1/realtime/stt?language=${langCode}`;
+        
+        console.log(`🌐 Connecting to WebSocket with language: ${langCode}`);
+        const ws = new WebSocket(wsUrl);
         
         ws.onopen = () => {
-          console.log("✅ Real-time WebSocket connected");
+          console.log(`✅ Real-time WebSocket connected (language=${langCode})`);
           resolve();
         };
         
@@ -281,7 +394,7 @@ export function useVoiceBot(sessionId: string) {
         reject(err);
       }
     });
-  }, []);
+  }, [languageCode]);
 
   // ── Start recording with real-time transcription ───────────────────────────
   const startRecording = useCallback(async () => {
@@ -439,6 +552,49 @@ export function useVoiceBot(sessionId: string) {
         
         console.log(`🔊 Speaking from queue: "${sentence.substring(0, 50)}..." (${speechQueue.length} remaining)`);
         
+        // Check if browser has voice for this language
+        const voices = window.speechSynthesis?.getVoices() || [];
+        const langCode = languageCode.toLowerCase();
+        const baseLanguage = langCode.split("-")[0];
+        
+        const selectedVoice = voices.find(v => v.lang.toLowerCase() === langCode) ||
+                             voices.find(v => v.lang.toLowerCase().startsWith(baseLanguage)) ||
+                             voices.find(v => v.lang.toLowerCase().includes(baseLanguage)) ||
+                             null;
+        
+        if (!selectedVoice) {
+          // Use backend TTS as fallback
+          console.log(`🌐 No browser voice for ${languageCode}, using backend TTS`);
+          try {
+            await speakWithBackendTTS(sentence);
+            console.log(`✅ Backend TTS finished speaking: "${sentence}"`);
+          } catch (error) {
+            console.error(`❌ Backend TTS error:`, error);
+          }
+          isSpeaking = false;
+          
+          // Continue with next in queue
+          if (speechQueue.length > 0) {
+            speakNextInQueue();
+          } else if (isStreamingComplete) {
+            const ttsEnd = Date.now();
+            console.log(`✅ All TTS complete (duration: ${(ttsEnd - ttsStart) / 1000}s)`);
+            
+            setTimingInfo((prev) => ({
+              ...prev,
+              ttsEnd,
+              ttsDuration: ttsEnd - ttsStart,
+              totalDuration: prev.recordingStart ? ttsEnd - prev.recordingStart : 0,
+            }));
+            
+            setStatus("idle");
+            setDetailedStatus("✅ Ready");
+            console.log("🏁 Full conversation cycle complete");
+          }
+          return;
+        }
+        
+        // Use browser TTS
         await new Promise<void>((resolve) => {
           if (!window.speechSynthesis) {
             resolve();
@@ -446,7 +602,11 @@ export function useVoiceBot(sessionId: string) {
           }
           
           const utterance = new SpeechSynthesisUtterance(sentence);
-          utterance.lang = "en-US";
+          utterance.lang = languageCode;
+          utterance.voice = selectedVoice;
+          
+          console.log(`🎤 Using voice: ${selectedVoice.name} (${selectedVoice.lang})`);
+          
           utterance.rate = 1.0;
           utterance.pitch = 1.0;
           utterance.volume = 1.0;
@@ -758,6 +918,7 @@ export function useVoiceBot(sessionId: string) {
     timingInfo,
     detailedStatus,
     realtimeTranscript,
+    availableVoices,
     toggle,
     startRecording,
     stopRecording,

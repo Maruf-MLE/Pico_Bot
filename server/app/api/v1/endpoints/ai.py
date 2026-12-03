@@ -13,12 +13,13 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 
 from app.core.dependencies import get_current_user
 from app.schemas.auth import UserProfile
 from app.core.speech import AudioEncoding
 from app.core.assemblyai_stt import transcribe_audio_with_fallback
+from app.core.tts import synthesize_speech, GTTS_AVAILABLE
 from app.agent.graph import PicoBotAgent
 from app.schemas.ai import (
     AudioChatResponse,
@@ -415,3 +416,66 @@ async def audio_chat_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# -----------------------------------------------------------------------------
+# POST /ai/text-to-speech
+# -----------------------------------------------------------------------------
+@router.post(
+    "/text-to-speech",
+    summary="Synthesize speech from text",
+    description=(
+        "Converts text to speech using Google Cloud Text-to-Speech. "
+        "Supports Bengali and 100+ other languages. "
+        "Returns audio in MP3 format."
+    ),
+)
+async def text_to_speech(
+    text: str = Form(..., description="Text to synthesize"),
+    language_code: str = Form(default="en-US", description="BCP-47 language code (e.g., bn-BD, en-US)"),
+    voice_name: str = Form(default=None, description="Optional specific voice name"),
+    user: UserProfile = Depends(get_current_user),
+):
+    """
+    Synthesize speech from text using gTTS (Google Text-to-Speech).
+    Fallback for languages not supported by browser TTS (e.g., Bengali).
+    """
+    if not GTTS_AVAILABLE:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Text-to-Speech service not available. Install gtts."
+        )
+    
+    if not text or not text.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Text cannot be empty"
+        )
+    
+    logger.info(f"?? TTS request: {len(text)} chars, language={language_code}, voice={voice_name}")
+    
+    try:
+        # Synthesize speech
+        audio_content = await synthesize_speech(
+            text=text.strip(),
+            language_code=language_code,
+            voice_name=voice_name,
+        )
+        
+        logger.info(f"? TTS complete: {len(audio_content)} bytes")
+        
+        # Return audio as MP3
+        return Response(
+            content=audio_content,
+            media_type="audio/mpeg",
+            headers={
+                "Content-Disposition": f'inline; filename="speech.mp3"',
+            }
+        )
+    
+    except Exception as e:
+        logger.error(f"? TTS error: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"TTS synthesis failed: {str(e)}"
+        )
