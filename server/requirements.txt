@@ -46,3 +46,7 @@ unstructured[md]>=0.15.0
 
 # ── Audio processing ──────────────────────────────────────────────────────────
 pydub>=0.25.1
+
+# ── Text-to-Speech ────────────────────────────────────────────────────────────
+# gTTS: Google Text-to-Speech for Bengali and other languages (no auth required)
+gtts>=2.5.0
