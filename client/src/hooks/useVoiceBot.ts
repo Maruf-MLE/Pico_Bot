@@ -42,25 +42,41 @@ export interface TimingInfo {
 function cleanBotAnswer(text: string): string {
   if (!text) return "";
   const trimmed = text.trim();
+  
+  console.log("🧹 cleanBotAnswer input:", trimmed.substring(0, 200));
+  
   // Handle Python repr list of dicts: [{'type': 'text', 'text': '...'}]
   if (trimmed.startsWith("[{") && trimmed.includes("'text':")) {
-    const match = trimmed.match(/'text':\s*['"]([\s\S]*?)['"]/);
-    if (match && match[1]) {
-      return match[1].replace(/\\n/g, "\n").replace(/\\'/g, "'");
+    // Extract ALL text values from the concatenated chunks
+    const textMatches = trimmed.matchAll(/'text':\s*['"]([^'"]*)['"]/g);
+    const texts = Array.from(textMatches, match => match[1]);
+    
+    if (texts.length > 0) {
+      const result = texts.join("").replace(/\\n/g, "\n").replace(/\\'/g, "'");
+      console.log("🧹 Extracted from Python repr:", result.substring(0, 200), `(${result.length} chars)`);
+      return result;
     }
   }
+  
   // Handle JSON
   if (trimmed.startsWith("[{") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
       if (Array.isArray(parsed) && parsed[0]?.text) {
-        return parsed.map((p) => p.text || "").join("\n").trim();
+        const result = parsed.map((p) => p.text || "").join("").trim();
+        console.log("🧹 Extracted from JSON:", result.substring(0, 200), `(${result.length} chars)`);
+        return result;
       }
-      if (parsed?.text) return parsed.text;
-    } catch {
-      // ignore
+      if (parsed?.text) {
+        console.log("🧹 Extracted from single JSON object:", parsed.text);
+        return parsed.text;
+      }
+    } catch (e) {
+      console.warn("⚠️ JSON parse failed:", e);
     }
   }
+  
+  console.log("🧹 Returning text as-is:", trimmed.substring(0, 200));
   return text;
 }
 
@@ -127,6 +143,7 @@ export function useVoiceBot(sessionId: string) {
   const speak = useCallback((text: string): Promise<void> => {
     return new Promise((resolve) => {
       if (!window.speechSynthesis) {
+        console.warn("⚠️ speechSynthesis not available");
         resolve();
         return;
       }
@@ -134,19 +151,61 @@ export function useVoiceBot(sessionId: string) {
       // Skip if text is too short or just a single letter
       const trimmed = text.trim();
       if (!trimmed || trimmed.length <= 1) {
+        console.log("⏭️ Skipping TTS - text too short");
         resolve();
         return;
       }
       
+      console.log(`🎤 Starting TTS - Text length: ${trimmed.length} chars`);
+      
+      // Cancel any ongoing speech
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(trimmed);
-      utterance.lang = "en-US";
-      utterance.rate = 1.0;
-      utterance.pitch = 1.0;
-      utterance.volume = 1.0;
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
-      window.speechSynthesis.speak(utterance);
+      
+      // For long text (>200 chars), split into sentences to avoid browser TTS cutoff
+      const sentences = trimmed.match(/[^.!?]+[.!?]+/g) || [trimmed];
+      console.log(`📋 Split into ${sentences.length} sentences for TTS`);
+      
+      let currentIndex = 0;
+      
+      const speakNextSentence = () => {
+        if (currentIndex >= sentences.length) {
+          console.log("✅ All sentences spoken");
+          resolve();
+          return;
+        }
+        
+        const sentence = sentences[currentIndex].trim();
+        if (!sentence) {
+          currentIndex++;
+          speakNextSentence();
+          return;
+        }
+        
+        console.log(`🔊 Speaking sentence ${currentIndex + 1}/${sentences.length}: "${sentence.substring(0, 50)}..."`);
+        
+        const utterance = new SpeechSynthesisUtterance(sentence);
+        utterance.lang = "en-US";
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
+        utterance.volume = 1.0;
+        
+        utterance.onend = () => {
+          console.log(`✅ Sentence ${currentIndex + 1} complete`);
+          currentIndex++;
+          // Small pause between sentences
+          setTimeout(speakNextSentence, 100);
+        };
+        
+        utterance.onerror = (event) => {
+          console.error(`❌ TTS error on sentence ${currentIndex + 1}:`, event.error);
+          currentIndex++;
+          speakNextSentence();
+        };
+        
+        window.speechSynthesis.speak(utterance);
+      };
+      
+      speakNextSentence();
     });
   }, []);
 
@@ -349,18 +408,84 @@ export function useVoiceBot(sessionId: string) {
     }
   }, []);
 
-  // ── Send transcript to AI (with streaming response) ───────────────────────
+  // ── Send transcript to AI (with streaming response AND real-time TTS) ─────
   const sendTranscriptToAI = async (transcript: string) => {
     try {
       const token = await getAccessToken();
 
       let botAnswer = "";
       let botMessageId = "";
+      let isStreamingComplete = false;
+      
+      // For real-time TTS
+      let sentenceBuffer = "";
+      let isSpeaking = false;
+      let speechQueue: string[] = [];
+      const ttsStart = Date.now();
       
       const llmStart = Date.now();
-      setTimingInfo((prev) => ({ ...prev, llmStart }));
+      setTimingInfo((prev) => ({ ...prev, llmStart, ttsStart }));
       setStatus("thinking");
       setDetailedStatus("🧠 AI generating response...");
+
+      console.log("🚀 Starting AI request for transcript:", transcript);
+
+      // Helper function to speak queued sentences
+      const speakNextInQueue = async () => {
+        if (isSpeaking || speechQueue.length === 0) return;
+        
+        isSpeaking = true;
+        const sentence = speechQueue.shift()!;
+        
+        console.log(`🔊 Speaking from queue: "${sentence.substring(0, 50)}..." (${speechQueue.length} remaining)`);
+        
+        await new Promise<void>((resolve) => {
+          if (!window.speechSynthesis) {
+            resolve();
+            return;
+          }
+          
+          const utterance = new SpeechSynthesisUtterance(sentence);
+          utterance.lang = "en-US";
+          utterance.rate = 1.0;
+          utterance.pitch = 1.0;
+          utterance.volume = 1.0;
+          
+          utterance.onend = () => {
+            console.log(`✅ Finished speaking: "${sentence.substring(0, 30)}..."`);
+            resolve();
+          };
+          
+          utterance.onerror = (event) => {
+            console.error(`❌ TTS error:`, event.error);
+            resolve();
+          };
+          
+          window.speechSynthesis.speak(utterance);
+        });
+        
+        isSpeaking = false;
+        
+        // Speak next in queue if available
+        if (speechQueue.length > 0) {
+          speakNextInQueue();
+        } else if (isStreamingComplete) {
+          // All done
+          const ttsEnd = Date.now();
+          console.log(`✅ All TTS complete (duration: ${(ttsEnd - ttsStart) / 1000}s)`);
+          
+          setTimingInfo((prev) => ({
+            ...prev,
+            ttsEnd,
+            ttsDuration: ttsEnd - ttsStart,
+            totalDuration: prev.recordingStart ? ttsEnd - prev.recordingStart : 0,
+          }));
+          
+          setStatus("idle");
+          setDetailedStatus("✅ Ready");
+          console.log("🏁 Full conversation cycle complete");
+        }
+      };
 
       // Use text chat endpoint (since we already have transcript)
       const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -385,9 +510,26 @@ export function useVoiceBot(sessionId: string) {
 
       const decoder = new TextDecoder();
       
+      console.log("📡 Starting to read streaming response with real-time TTS...");
+      
+      // Start speaking immediately when first chunk arrives
+      setStatus("speaking");
+      setDetailedStatus("🔊 Speaking...");
+      
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          console.log("✅ Stream reading complete");
+          
+          // Speak any remaining sentence buffer
+          if (sentenceBuffer.trim()) {
+            console.log(`📝 Final sentence buffer: "${sentenceBuffer}"`);
+            speechQueue.push(sentenceBuffer.trim());
+            speakNextInQueue();
+          }
+          
+          break;
+        }
         
         const chunk = decoder.decode(value, { stream: true });
         const lines = chunk.split("\n");
@@ -397,11 +539,72 @@ export function useVoiceBot(sessionId: string) {
             const data = JSON.parse(line.slice(6));
             
             if (data.type === "answer") {
-              botAnswer += data.text;
+              const rawChunk = data.text;
+              botAnswer += rawChunk;
+              
+              // Extract clean text from Python dict format: [{'type': 'text', 'text': '...'}]
+              let cleanChunk = rawChunk;
+              
+              // Try to extract text from Python dict format
+              if (rawChunk.includes("'text':") || rawChunk.includes('"text":')) {
+                const textMatches = rawChunk.matchAll(/['"]text['"]\s*:\s*['"]([^'"]*)['"]/g);
+                const extractedTexts = Array.from(textMatches, match => match[1]);
+                if (extractedTexts.length > 0) {
+                  cleanChunk = extractedTexts.join("");
+                  console.log(`🧹 Extracted clean text from chunk: "${cleanChunk}"`);
+                }
+              }
+              
+              // Skip if chunk is just metadata (no actual text)
+              if (!cleanChunk || cleanChunk.trim().length === 0) {
+                console.log(`⏭️ Skipping metadata-only chunk`);
+                continue;
+              }
+              
+              sentenceBuffer += cleanChunk;
+              
+              console.log(`📝 Received chunk: "${cleanChunk}" (buffer: ${sentenceBuffer.length} chars)`);
+              
+              // Check if we have complete sentences to speak
+              const sentences = sentenceBuffer.match(/[^.!?]+[.!?]+/g);
+              if (sentences && sentences.length > 0) {
+                // Extract complete sentences
+                const completeSentences = sentences.slice(0, -1); // All but possibly incomplete last
+                const lastMatch = sentenceBuffer.match(/[^.!?]+[.!?]+$/);
+                
+                if (completeSentences.length > 0) {
+                  console.log(`🎯 Found ${completeSentences.length} complete sentences`);
+                  
+                  // Add to speech queue
+                  completeSentences.forEach(s => {
+                    const trimmed = s.trim();
+                    if (trimmed) {
+                      speechQueue.push(trimmed);
+                      console.log(`➕ Added to queue: "${trimmed.substring(0, 50)}..."`);
+                    }
+                  });
+                  
+                  // Keep only the incomplete part in buffer
+                  if (lastMatch) {
+                    sentenceBuffer = "";
+                  } else {
+                    // Find where the last complete sentence ends
+                    const lastSentence = completeSentences[completeSentences.length - 1];
+                    const lastIndex = sentenceBuffer.lastIndexOf(lastSentence) + lastSentence.length;
+                    sentenceBuffer = sentenceBuffer.substring(lastIndex);
+                  }
+                  
+                  console.log(`📦 Remaining buffer: "${sentenceBuffer}"`);
+                  
+                  // Start speaking if not already
+                  speakNextInQueue();
+                }
+              }
               
               // Update bot message in real-time
               if (!botMessageId) {
                 botMessageId = `${Date.now()}-${Math.random()}`;
+                console.log(`✨ Creating new bot message with ID: ${botMessageId}`);
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -411,19 +614,27 @@ export function useVoiceBot(sessionId: string) {
                     timestamp: new Date(),
                   },
                 ]);
-                setDetailedStatus("💬 Receiving response...");
+                setDetailedStatus("💬 Speaking response...");
               } else {
-                setMessages((prev) =>
-                  prev.map((msg) =>
-                    msg.id === botMessageId
-                      ? { ...msg, text: botAnswer }
-                      : msg
-                  )
-                );
+                // Only update if streaming is NOT complete
+                if (!isStreamingComplete) {
+                  setMessages((prev) =>
+                    prev.map((msg) =>
+                      msg.id === botMessageId
+                        ? { ...msg, text: botAnswer }
+                        : msg
+                    )
+                  );
+                }
               }
             } else if (data.type === "complete") {
+              console.log(`✅ Stream complete signal received. Final answer length: ${botAnswer.length}`);
+              
+              isStreamingComplete = true;
               const llmEnd = Date.now();
               const cleanReply = cleanBotAnswer(botAnswer);
+              
+              console.log(`🧹 Cleaned answer: "${cleanReply.substring(0, 100)}..." (length: ${cleanReply.length})`);
               
               setTimingInfo((prev) => ({
                 ...prev,
@@ -431,8 +642,9 @@ export function useVoiceBot(sessionId: string) {
                 llmDuration: prev.llmStart ? llmEnd - prev.llmStart : 0,
               }));
               
-              // Final update
+              // Final update - set the complete text and lock it
               if (botMessageId) {
+                console.log(`💾 Setting final message text (ID: ${botMessageId})`);
                 setMessages((prev) =>
                   prev.map((msg) =>
                     msg.id === botMessageId
@@ -442,14 +654,8 @@ export function useVoiceBot(sessionId: string) {
                 );
               }
               
-              // Speak the answer
-              if (cleanReply) {
-                const ttsStart = Date.now();
-                setTimingInfo((prev) => ({ ...prev, ttsStart }));
-                setStatus("speaking");
-                setDetailedStatus("🔊 Speaking...");
-                await speak(cleanReply);
-                
+              // If no speech queue and not speaking, we're done
+              if (speechQueue.length === 0 && !isSpeaking) {
                 const ttsEnd = Date.now();
                 setTimingInfo((prev) => ({
                   ...prev,
@@ -457,22 +663,27 @@ export function useVoiceBot(sessionId: string) {
                   ttsDuration: ttsEnd - ttsStart,
                   totalDuration: prev.recordingStart ? ttsEnd - prev.recordingStart : 0,
                 }));
+                
+                setStatus("idle");
+                setDetailedStatus("✅ Ready");
+                console.log("🏁 Full conversation cycle complete");
               }
-              
-              setStatus("idle");
-              setDetailedStatus("✅ Ready");
             } else if (data.type === "error") {
+              console.error("❌ Server error:", data.text);
               throw new Error(data.text || "AI error");
             }
           }
         }
       }
     } catch (err: unknown) {
-      console.error("AI error:", err);
+      console.error("❌ AI error:", err);
       const msg = err instanceof Error ? err.message : "Something went wrong";
       setErrorMessage(msg);
       setStatus("error");
       setDetailedStatus("❌ Error: " + msg);
+      
+      // Cancel any ongoing speech
+      window.speechSynthesis?.cancel();
     }
   };
 

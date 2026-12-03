@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.0-flash"
     gemini_transcribe_model: str = "gemini-3.5-transcribe"
     gemini_temperature: float = 0.3
-    gemini_max_output_tokens: int = 1024
+    gemini_max_output_tokens: int = 8192  # Increased for very long responses (200-line poems, long stories, etc.)
 
     # Google embedding model (gemini-embedding-001)
     embedding_model: str = "gemini-embedding-001"

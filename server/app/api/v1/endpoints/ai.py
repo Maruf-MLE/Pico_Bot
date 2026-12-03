@@ -160,25 +160,35 @@ async def chat_stream(
     async def event_generator():
         import json
         
+        logger.info(f"[Session {body.session_id}] 📡 Starting SSE event generator for chat-stream")
+        
         try:
             chunk_count = 0
+            total_length = 0
+            
             async for chunk in _agent.chat_stream(
                 audio_text=body.text,
                 session_id=body.session_id,
                 user_id=user_id,
             ):
                 chunk_count += 1
+                total_length += len(chunk)
+                
                 # Escape special characters for JSON
                 chunk_escaped = json.dumps(chunk)
                 data = f"data: {{\"type\": \"answer\", \"text\": {chunk_escaped}}}\n\n"
-                logger.debug(f"Yielding chunk {chunk_count}: {chunk[:50] if len(chunk) > 50 else chunk}")
+                
+                logger.info(f"[Session {body.session_id}] 📤 Sending chunk #{chunk_count}, length: {len(chunk)}, total: {total_length}")
+                logger.debug(f"[Session {body.session_id}] Chunk content: {chunk[:100]}")
+                
                 yield data
             
             # Send complete marker
-            logger.info(f"Stream complete. Total chunks: {chunk_count}")
+            logger.info(f"[Session {body.session_id}] ✅ Stream complete - Total chunks: {chunk_count}, Total length: {total_length}")
             yield f"data: {{\"type\": \"complete\"}}\n\n"
+            
         except Exception as exc:
-            logger.error("chat_stream endpoint error: %s", exc, exc_info=True)
+            logger.error(f"[Session {body.session_id}] ❌ chat_stream endpoint error: %s", exc, exc_info=True)
             error_escaped = json.dumps(str(exc))
             yield f"data: {{\"type\": \"error\", \"text\": {error_escaped}}}\n\n"
 
@@ -356,15 +366,20 @@ async def audio_chat_stream(
     async def event_generator():
         import json
         
+        logger.info(f"[Session {session_id}] 🎤 Starting audio-chat-stream event generator")
+        logger.info(f"[Session {session_id}] 📝 Transcript: {transcript[:100]}{'...' if len(transcript) > 100 else ''} (length: {len(transcript)})")
+        
         # First, send the transcript
         transcript_escaped = json.dumps(transcript)
+        logger.debug(f"[Session {session_id}] 📤 Sending transcript event")
         yield f"data: {{\"type\": \"transcript\", \"text\": {transcript_escaped}}}\n\n"
         
-        logger.info(f"Starting streaming for session {session_id}")
+        logger.info(f"[Session {session_id}] 🚀 Starting AI response streaming...")
         
         try:
             chunk_count = 0
             full_response = ""
+            
             async for chunk in _agent.chat_stream(
                 audio_text=transcript,
                 session_id=session_id,
@@ -372,17 +387,23 @@ async def audio_chat_stream(
             ):
                 chunk_count += 1
                 full_response += chunk
+                
                 # Escape special characters for JSON
                 chunk_escaped = json.dumps(chunk)
                 data = f"data: {{\"type\": \"answer\", \"text\": {chunk_escaped}}}\n\n"
-                logger.debug(f"Yielding chunk {chunk_count}: {chunk[:50]}")
+                
+                logger.info(f"[Session {session_id}] 📤 Sending answer chunk #{chunk_count}, length: {len(chunk)}, total: {len(full_response)}")
+                logger.debug(f"[Session {session_id}] Chunk preview: {chunk[:100]}")
+                
                 yield data
             
             # Send complete marker
-            logger.info(f"Stream complete. Total chunks: {chunk_count}, Total length: {len(full_response)}")
+            logger.info(f"[Session {session_id}] ✅ Stream complete - Total chunks: {chunk_count}, Total response: {len(full_response)} chars")
+            logger.debug(f"[Session {session_id}] Full response: {full_response[:200]}{'...' if len(full_response) > 200 else ''}")
             yield f"data: {{\"type\": \"complete\"}}\n\n"
+            
         except Exception as exc:
-            logger.error("audio_chat_stream error: %s", exc, exc_info=True)
+            logger.error(f"[Session {session_id}] ❌ audio_chat_stream error: %s", exc, exc_info=True)
             error_escaped = json.dumps(str(exc))
             yield f"data: {{\"type\": \"error\", \"text\": {error_escaped}}}\n\n"
 

@@ -27,8 +27,8 @@ def get_llm() -> ChatGoogleGenerativeAI:
         api_version="v1beta",
         # Enable streaming for faster perceived response time
         streaming=True,
-        # Add timeout to prevent hanging requests (30 seconds)
-        timeout=30.0,
+        # Add timeout to prevent hanging requests (90 seconds for longer responses)
+        timeout=90.0,
         # Increase max retries for better reliability
         max_retries=2,
     )

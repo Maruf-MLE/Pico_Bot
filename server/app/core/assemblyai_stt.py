@@ -210,27 +210,33 @@ async def transcribe_audio_with_fallback(
     Note:
         For Bengali (bn-BD), automatically uses Gemini as Deepgram/AssemblyAI don't support it.
     """
+    logger.info(f"🎯 transcribe_audio_with_fallback called - audio_bytes: {len(audio_bytes)} bytes, language: {language_code}, encoding: {encoding}, sample_rate: {sample_rate_hertz}")
+    
     settings = get_settings()
     stt_service = settings.stt_service.lower()
+    
+    logger.info(f"📋 STT_SERVICE config: {stt_service}")
     
     # Extract base language code (en-US -> en)
     base_lang = language_code.split("-")[0].lower()
     
     # Bengali detection - always use Gemini (Deepgram/AssemblyAI don't support it)
     if base_lang == "bn":
-        logger.info("Bengali detected - using Gemini (Deepgram/AssemblyAI don't support Bengali)")
+        logger.info("🇧🇩 Bengali detected - using Gemini (Deepgram/AssemblyAI don't support Bengali)")
         transcript = await _transcribe_with_gemini(
             audio_bytes, language_code, encoding, sample_rate_hertz
         )
+        logger.info(f"✅ Bengali transcription complete: {len(transcript)} chars")
         return transcript, "gemini"
     
     # Service selection based on STT_SERVICE setting
     if stt_service == "gemini":
         # Force Gemini only
-        logger.info("STT_SERVICE=gemini - using Gemini (skipping Deepgram/AssemblyAI)")
+        logger.info("⚙️ STT_SERVICE=gemini - using Gemini (skipping Deepgram/AssemblyAI)")
         transcript = await _transcribe_with_gemini(
             audio_bytes, language_code, encoding, sample_rate_hertz
         )
+        logger.info(f"✅ Gemini transcription complete: {len(transcript)} chars")
         return transcript, "gemini"
     
     elif stt_service == "deepgram":
@@ -266,33 +272,39 @@ async def transcribe_audio_with_fallback(
     
     elif stt_service == "assemblyai":
         # Force AssemblyAI only (no fallback)
-        logger.info("STT_SERVICE=assemblyai - using AssemblyAI real-time streaming (no fallback)")
+        logger.info("⚙️ STT_SERVICE=assemblyai - using AssemblyAI real-time streaming (no fallback)")
         if not await initialize_assemblyai():
             raise RuntimeError(
                 "AssemblyAI not configured. Set ASSEMBLYAI_API_KEY in .env or "
                 "change STT_SERVICE to 'gemini' or 'auto'"
             )
         
+        logger.info(f"🎤 Calling AssemblyAI with {len(audio_bytes)} bytes, language={base_lang}")
         transcript = await transcribe_audio_realtime_streaming(
             audio_bytes,
             language_code=base_lang,
         )
+        logger.info(f"✅ AssemblyAI returned: {len(transcript)} chars")
         return transcript, "assemblyai"
     
     else:  # "auto" or any other value defaults to auto
         # Try Deepgram first (fastest), fallback to Gemini
+        logger.info("🔄 STT_SERVICE=auto - trying Deepgram first (fastest)")
+        
         try:
             from app.core.deepgram_stt import transcribe_audio_deepgram_streaming, initialize_deepgram
             
-            logger.info("STT_SERVICE=auto - trying Deepgram first (fastest)")
+            logger.info("📦 Attempting Deepgram initialization...")
             
             if not await initialize_deepgram():
-                logger.warning("Deepgram not initialized, falling back to Gemini")
+                logger.warning("⚠️ Deepgram not initialized, falling back to Gemini")
                 transcript = await _transcribe_with_gemini(
                     audio_bytes, language_code, encoding, sample_rate_hertz
                 )
+                logger.info(f"✅ Gemini fallback complete: {len(transcript)} chars")
                 return transcript, "gemini"
             
+            logger.info(f"🎤 Trying Deepgram with {len(audio_bytes)} bytes, language={base_lang}")
             transcript = await transcribe_audio_deepgram_streaming(
                 audio_bytes,
                 language_code=base_lang,
@@ -300,21 +312,24 @@ async def transcribe_audio_with_fallback(
             
             # If Deepgram returns empty, try Gemini
             if not transcript or transcript.strip() == "":
-                logger.warning("Deepgram returned empty transcript, falling back to Gemini")
+                logger.warning("⚠️ Deepgram returned empty transcript, falling back to Gemini")
                 transcript = await _transcribe_with_gemini(
                     audio_bytes, language_code, encoding, sample_rate_hertz
                 )
+                logger.info(f"✅ Gemini fallback complete: {len(transcript)} chars")
                 return transcript, "gemini"
             
+            logger.info(f"✅ Deepgram success: {len(transcript)} chars")
             return transcript, "deepgram"
             
         except Exception as e:
-            logger.warning(f"Deepgram failed, falling back to Gemini: {e}")
+            logger.warning(f"⚠️ Deepgram failed, falling back to Gemini: {e}")
             
             # Fallback to Gemini
             transcript = await _transcribe_with_gemini(
                 audio_bytes, language_code, encoding, sample_rate_hertz
             )
+            logger.info(f"✅ Gemini fallback complete: {len(transcript)} chars")
             return transcript, "gemini"
 
 

@@ -3,6 +3,9 @@
  * Streams audio chunks to backend and receives transcript in real-time
  */
 
+import { useState, useRef, useCallback, useEffect } from "react";
+import { createClient } from "@/lib/supabase/client";
+
 export function useRealtimeSTT() {
   const [isConnected, setIsConnected] = useState(false);
   const [transcript, setTranscript] = useState("");

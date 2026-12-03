@@ -89,8 +89,7 @@ async def reason_node_stream(state: AgentState) -> AsyncGenerator[str, None]:
     """
     Streaming version of reason_node for real-time token generation.
     
-    Yields LLM response chunks as they are generated.
-    If LLM sends large chunks, splits them into smaller pieces for better UX.
+    Yields LLM response chunks as they are generated without artificial delays.
     """
     llm = get_llm()
     # Don't bind tools for streaming - tools break streaming
@@ -99,11 +98,16 @@ async def reason_node_stream(state: AgentState) -> AsyncGenerator[str, None]:
     chain = prompt | llm
     rag_context = state.get("rag_context", "")
     
-    logger.info("Starting LLM streaming...")
+    session_id = state.get("session_id", "unknown")
+    logger.info(f"[Session {session_id}] Starting LLM streaming...")
+    logger.debug(f"[Session {session_id}] RAG context length: {len(rag_context)}, Messages count: {len(state.get('messages', []))}")
     
     # Stream the response
     try:
         chunk_count = 0
+        total_chars = 0
+        empty_chunk_count = 0
+        
         async for chunk in chain.astream(
             {
                 "rag_context": rag_context,
@@ -113,21 +117,20 @@ async def reason_node_stream(state: AgentState) -> AsyncGenerator[str, None]:
             if hasattr(chunk, "content") and chunk.content:
                 chunk_count += 1
                 content = str(chunk.content)
-                logger.info(f"LLM chunk #{chunk_count}: [{content[:100]}] (length: {len(content)})")
+                content_len = len(content)
+                total_chars += content_len
                 
-                # If chunk is large, split it into smaller pieces for gradual display
-                if len(content) > 10:
-                    # Split by words
-                    words = content.split()
-                    for i, word in enumerate(words):
-                        # Add space except for first word
-                        if i > 0:
-                            yield " "
-                        yield word
-                else:
-                    yield content
+                # Detailed logging for debugging
+                logger.info(f"[Session {session_id}] Chunk #{chunk_count}: length={content_len}, total_chars={total_chars}")
+                logger.debug(f"[Session {session_id}] Chunk content: [{content[:200]}{'...' if len(content) > 200 else ''}]")
+                
+                # Yield chunk directly without splitting to avoid artificial delays
+                yield content
+            else:
+                empty_chunk_count += 1
+                logger.debug(f"[Session {session_id}] Empty chunk received (count: {empty_chunk_count})")
         
-        logger.info(f"LLM streaming complete. Total chunks: {chunk_count}")
+        logger.info(f"[Session {session_id}] ✅ LLM streaming complete - Chunks: {chunk_count}, Empty: {empty_chunk_count}, Total chars: {total_chars}")
     except Exception as e:
-        logger.error(f"LLM streaming error: {e}", exc_info=True)
+        logger.error(f"[Session {session_id}] ❌ LLM streaming error: {e}", exc_info=True)
         raise

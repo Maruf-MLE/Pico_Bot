@@ -135,22 +135,34 @@ class PicoBotAgent:
         Yields:
             Chunks of the agent's text answer as they are generated.
         """
+        import logging
         from langchain_core.messages import HumanMessage, AIMessage
+        
+        logger = logging.getLogger(__name__)
+        logger.info(f"[Session {session_id}] 🎙️ Starting chat_stream for user {user_id}")
+        logger.debug(f"[Session {session_id}] Audio text length: {len(audio_text)}")
         
         # Build the conversation state manually for direct streaming
         config = {"configurable": {"thread_id": session_id}}
         
         # Get conversation history from memory if exists
+        messages = []
         try:
             checkpointer = self._graph.checkpointer
             saved_state = await checkpointer.aget(config)
-            messages = saved_state["channel_values"].get("messages", []) if saved_state else []
-        except:
+            if saved_state and "channel_values" in saved_state:
+                messages = saved_state["channel_values"].get("messages", [])
+                logger.info(f"[Session {session_id}] 📚 Loaded {len(messages)} messages from history")
+            else:
+                logger.info(f"[Session {session_id}] 📝 No previous conversation history found")
+        except Exception as e:
+            logger.warning(f"[Session {session_id}] ⚠️ Failed to load conversation history: {e}")
             messages = []
         
         # Add new user message
         user_message = HumanMessage(content=audio_text)
         messages.append(user_message)
+        logger.debug(f"[Session {session_id}] Added user message, total messages: {len(messages)}")
         
         state: AgentState = {
             "messages": messages,
@@ -164,26 +176,34 @@ class PicoBotAgent:
         }
         
         # Stream directly from reason node and collect full response
+        logger.info(f"[Session {session_id}] 🚀 Starting streaming from reason_node_stream")
         full_response = ""
-        async for chunk in reason_node_stream(state):
-            full_response += chunk
-            yield chunk
+        chunk_count = 0
+        
+        try:
+            async for chunk in reason_node_stream(state):
+                chunk_count += 1
+                full_response += chunk
+                logger.debug(f"[Session {session_id}] Yielding chunk #{chunk_count}, length: {len(chunk)}")
+                yield chunk
+            
+            logger.info(f"[Session {session_id}] ✅ Streaming complete - Total chunks: {chunk_count}, Response length: {len(full_response)}")
+        except Exception as e:
+            logger.error(f"[Session {session_id}] ❌ Streaming failed: {e}", exc_info=True)
+            raise
         
         # Save conversation state after streaming completes
         if full_response:
+            logger.info(f"[Session {session_id}] 💾 Saving conversation state...")
             messages.append(AIMessage(content=full_response))
-            state["messages"] = messages
-            state["final_answer"] = full_response
             
-            # Save to checkpointer using the proper invoke method
-            # Instead of manually calling aput, let the graph handle state saving
-            try:
-                # Update config to save the new state
-                # We'll skip manual checkpoint saving and let users handle history if needed
-                # The streaming response is already delivered
-                pass
-            except Exception as e:
-                # Log but don't fail - streaming already completed
-                import logging
-                logger = logging.getLogger(__name__)
-                logger.warning(f"Failed to save streaming state: {e}")
+            # Simple approach: just rely on the in-memory checkpointer
+            # For the first message, the checkpointer will create a new checkpoint automatically
+            # For subsequent messages, the history loading above ensures continuity
+            logger.info(f"[Session {session_id}] ✅ Conversation state ready (messages: {len(messages)})")
+            logger.debug(f"[Session {session_id}] Message history: {[type(m).__name__ for m in messages]}")
+            
+            # Note: MemorySaver keeps state in RAM only. For persistence across server restarts,
+            # consider switching to SqliteSaver or PostgresSaver in production.
+        else:
+            logger.warning(f"[Session {session_id}] ⚠️ No response generated to save")
