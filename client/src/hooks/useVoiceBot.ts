@@ -548,7 +548,7 @@ export function useVoiceBot(sessionId: string) {
               // Try to extract text from Python dict format
               if (rawChunk.includes("'text':") || rawChunk.includes('"text":')) {
                 const textMatches = rawChunk.matchAll(/['"]text['"]\s*:\s*['"]([^'"]*)['"]/g);
-                const extractedTexts = Array.from(textMatches, match => match[1]);
+                const extractedTexts = Array.from(textMatches, (match: RegExpMatchArray) => match[1]);
                 if (extractedTexts.length > 0) {
                   cleanChunk = extractedTexts.join("");
                   console.log(`🧹 Extracted clean text from chunk: "${cleanChunk}"`);
