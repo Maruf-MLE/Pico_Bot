@@ -6,6 +6,11 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { createClient } from "@/lib/supabase/client";
 
+// Get API URL from environment variable
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// Convert HTTP/HTTPS to WS/WSS
+const WS_URL = API_URL.replace(/^http/, "ws");
+
 export function useRealtimeSTT() {
   const [isConnected, setIsConnected] = useState(false);
   const [transcript, setTranscript] = useState("");
@@ -28,7 +33,7 @@ export function useRealtimeSTT() {
       
       // Connect to WebSocket (add token to URL for auth if needed)
       const ws = new WebSocket(
-        `ws://localhost:8000/api/v1/realtime/stt${token ? `?token=${token}` : ""}`
+        `${WS_URL}/api/v1/realtime/stt${token ? `?token=${token}` : ""}`
       );
       
       ws.onopen = () => {
